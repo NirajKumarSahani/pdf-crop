@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PDF Crop Tool</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.11.338/pdf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/pdf-lib/dist/pdf-lib.min.js"></script>
+    <style>
+        /* Custom styles for the app */
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        #pdf-viewer {
+            position: relative;
+            cursor: crosshair;
+            overflow: hidden; /* Ensures crop box doesn't exceed viewer */
+        }
+        #crop-box {
+            position: absolute;
+            background-color: rgba(76, 175, 80, 0.3);
+            border: 2px dashed #4CAF50;
+            box-sizing: border-box;
+            display: none; /* Hidden by default */
+            pointer-events: none; /* Allows clicks to pass through */
+        }
+        #loader {
+            border-top-color: #3498db;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-800 flex flex-col items-center justify-center min-h-screen p-4">
+
+    <div class="w-full max-w-4xl bg-white rounded-xl shadow-lg p-6 md:p-8">
+        <header class="text-center mb-6">
+            <h1 class="text-3xl md:text-4xl font-bold text-gray-900">PDF Crop Tool</h1>
+            <p class="text-gray-500 mt-2">Upload a PDF, select an area, and download the cropped file.</p>
+        </header>
+
+        <!-- File Upload Section -->
+        <div id="upload-container" class="text-center">
+            <label for="pdf-upload" class="cursor-pointer inline-block bg-blue-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-blue-700 transition duration-300 shadow-md">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 inline-block mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+                </svg>
+                Choose PDF File
+            </label>
+            <input type="file" id="pdf-upload" class="hidden" accept=".pdf">
+        </div>
+
+        <!-- PDF Processing UI (hidden by default) -->
+        <div id="pdf-ui" class="hidden mt-6">
+            <!-- PDF Viewer -->
+            <div id="pdf-viewer-container" class="border-2 border-dashed border-gray-300 rounded-lg p-2 bg-gray-50 mb-4">
+                <div id="pdf-viewer" class="mx-auto w-full">
+                    <canvas id="pdf-canvas" class="rounded-md shadow-inner"></canvas>
+                    <div id="crop-box"></div>
+                </div>
+            </div>
+
+            <!-- Page Navigation -->
+            <div id="navigation-controls" class="flex items-center justify-center space-x-4 mb-4">
+                <button id="prev-page" class="bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-2 px-4 rounded-lg transition duration-300 disabled:opacity-50 disabled:cursor-not-allowed">&lt; Prev</button>
+                <span id="page-indicator" class="text-lg font-medium text-gray-700">Page <span id="page-num">0</span> / <span id="page-count">0</span></span>
+                <button id="next-page" class="bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-2 px-4 rounded-lg transition duration-300 disabled:opacity-50 disabled:cursor-not-allowed">Next &gt;</button>
+            </div>
+            
+            <!-- Instructions and Action Buttons -->
+            <p id="instruction-text" class="text-center text-gray-600 mb-4">Drag on the page above to select the crop area. The crop will be applied to <strong class="text-blue-600">all pages</strong>.</p>
+            <div class="flex flex-col sm:flex-row items-center justify-center gap-4">
+                <button id="crop-button" class="w-full sm:w-auto bg-green-600 hover:bg-green-700 text-white font-bold py-3 px-8 rounded-lg transition duration-300 shadow-md flex items-center justify-center disabled:bg-gray-400 disabled:cursor-not-allowed">
+                     <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.121 14.121L19 19M4.879 4.879L9.757 9.757M14.121 4.879L19 9.757M4.879 14.121L9.757 19" />
+                    </svg>
+                    Crop & Download PDF
+                </button>
+                 <button id="reset-button" class="w-full sm:w-auto bg-red-500 hover:bg-red-600 text-white font-bold py-3 px-8 rounded-lg transition duration-300 shadow-md flex items-center justify-center">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 mr-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h5M20 20v-5h-5M4 20h5v-5M20 4h-5v5" />
+                    </svg>
+                    Clear Selection
+                </button>
+            </div>
+        </div>
+        
+        <!-- Loading Indicator -->
+        <div id="loading-overlay" class="hidden fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center">
+            <div class="flex flex-col items-center">
+                <div id="loader" class="w-16 h-16 border-4 border-gray-200 rounded-full"></div>
+                <p class="text-white text-xl mt-4">Processing PDF...</p>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        // Set worker source for pdf.js
+        pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.11.338/pdf.worker.min.js`;
+
+        // DOM Elements
+        const uploadContainer = document.getElementById('upload-container');
+        const pdfUploadInput = document.getElementById('pdf-upload');
+        const pdfUiContainer = document.getElementById('pdf-ui');
+        const pdfViewer = document.getElementById('pdf-viewer');
+        const pdfCanvas = document.getElementById('pdf-canvas');
+        const prevPageBtn = document.getElementById('prev-page');
+        const nextPageBtn = document.getElementById('next-page');
+        const pageNumSpan = document.getElementById('page-num');
+        const pageCountSpan = document.getElementById('page-count');
+        const cropButton = document.getElementById('crop-button');
+        const resetButton = document.getElementById('reset-button');
+        const loadingOverlay = document.getElementById('loading-overlay');
+        const cropBox = document.getElementById('crop-box');
+
+        // App State
+        let pdfDoc = null;
+        let currentPageNum = 1;
+        let fileBytes = null;
+        let scale = 1.5;
+        let cropStart = null;
+        let cropEnd = null;
+        let isCropping = false;
+        let cropRect = null; // { x, y, width, height }
+
+        // --- Event Listeners ---
+        pdfUploadInput.addEventListener('change', handleFileUpload);
+        prevPageBtn.addEventListener('click', () => renderPage(currentPageNum - 1));
+        nextPageBtn.addEventListener('click', () => renderPage(currentPageNum + 1));
+        cropButton.addEventListener('click', cropAndDownloadPdf);
+        resetButton.addEventListener('click', resetCropSelection);
+        pdfViewer.addEventListener('mousedown', startCrop);
+        pdfViewer.addEventListener('mousemove', dragCrop);
+        pdfViewer.addEventListener('mouseup', endCrop);
+        pdfViewer.addEventListener('mouseleave', endCrop);
+
+        // --- Functions ---
+
+        /**
+         * Handles the PDF file upload event.
+         */
+        async function handleFileUpload(event) {
+            const file = event.target.files[0];
+            if (file && file.type === 'application/pdf') {
+                showLoader(true);
+                const reader = new FileReader();
+                reader.onload = async (e) => {
+                    fileBytes = new Uint8Array(e.target.result);
+                    await loadPdf(fileBytes);
+                    showLoader(false);
+                };
+                reader.readAsArrayBuffer(file);
+            } else {
+                alert('Please select a valid PDF file.');
+            }
+        }
+        
+        /**
+         * Loads and renders the first page of the PDF.
+         * @param {Uint8Array} pdfData - The byte array of the PDF file.
+         */
+        async function loadPdf(pdfData) {
+            try {
+                pdfDoc = await pdfjsLib.getDocument({ data: pdfData }).promise;
+                pageCountSpan.textContent = pdfDoc.numPages;
+                currentPageNum = 1;
+                await renderPage(currentPageNum);
+                
+                uploadContainer.classList.add('hidden');
+                pdfUiContainer.classList.remove('hidden');
+                updateCropButtonState();
+
+            } catch (error) {
+                console.error('Error loading PDF:', error);
+                alert('Could not load the PDF file. It might be corrupted or protected.');
+                showLoader(false);
+            }
+        }
+
+        /**
+         * Renders a specific page of the PDF onto the canvas.
+         * @param {number} num - The page number to render.
+         */
+        async function renderPage(num) {
+            if (num <= 0 || num > pdfDoc.numPages) return;
+            
+            currentPageNum = num;
+            showLoader(true);
+
+            try {
+                const page = await pdfDoc.getPage(num);
+                const viewport = page.getViewport({ scale: scale });
+                const context = pdfCanvas.getContext('2d');
+                
+                pdfCanvas.height = viewport.height;
+                pdfCanvas.width = viewport.width;
+
+                const renderContext = {
+                    canvasContext: context,
+                    viewport: viewport
+                };
+                await page.render(renderContext).promise;
+                
+                pageNumSpan.textContent = currentPageNum;
+                updateNavigationButtons();
+            } catch (error) {
+                console.error('Error rendering page:', error);
+            } finally {
+                showLoader(false);
+            }
+        }
+
+        /**
+         * Updates the state of the navigation buttons (enabled/disabled).
+         */
+        function updateNavigationButtons() {
+            prevPageBtn.disabled = currentPageNum <= 1;
+            nextPageBtn.disabled = currentPageNum >= pdfDoc.numPages;
+        }
+
+        /**
+         * Shows or hides the loading overlay.
+         * @param {boolean} show - Whether to show the loader.
+         */
+        function showLoader(show) {
+            loadingOverlay.classList.toggle('hidden', !show);
+        }
+
+        // --- Cropping UI Logic ---
+
+        function startCrop(e) {
+            // Prevent default browser behavior, like text selection
+            e.preventDefault();
+            
+            const rect = pdfViewer.getBoundingClientRect();
+            cropStart = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+            isCropping = true;
+            cropBox.style.display = 'block';
+        }
+
+        function dragCrop(e) {
+            if (!isCropping) return;
+            
+            const rect = pdfViewer.getBoundingClientRect();
+            cropEnd = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+
+            const x = Math.min(cropStart.x, cropEnd.x);
+            const y = Math.min(cropStart.y, cropEnd.y);
+            const width = Math.abs(cropStart.x - cropEnd.x);
+            const height = Math.abs(cropStart.y - cropEnd.y);
+
+            cropBox.style.left = `${x}px`;
+            cropBox.style.top = `${y}px`;
+            cropBox.style.width = `${width}px`;
+            cropBox.style.height = `${height}px`;
+        }
+        
+        function endCrop(e) {
+            if (!isCropping) return;
+            isCropping = false;
+
+            const width = parseFloat(cropBox.style.width);
+            const height = parseFloat(cropBox.style.height);
+
+            // Only finalize if the box has a meaningful size
+            if (width > 5 && height > 5) {
+                cropRect = {
+                    x: parseFloat(cropBox.style.left),
+                    y: parseFloat(cropBox.style.top),
+                    width: width,
+                    height: height
+                };
+            } else {
+                // If the selection is too small, reset it
+                resetCropSelection();
+            }
+            updateCropButtonState();
+        }
+
+        /**
+         * Resets the crop selection box and state.
+         */
+        function resetCropSelection() {
+            cropBox.style.display = 'none';
+            cropBox.style.width = '0px';
+            cropBox.style.height = '0px';
+            cropRect = null;
+            updateCropButtonState();
+        }
+
+        /**
+         * Enables or disables the crop button based on whether a selection has been made.
+         */
+        function updateCropButtonState() {
+            cropButton.disabled = !cropRect;
+        }
+
+
+        // --- PDF Cropping and Download Logic ---
+
+        /**
+         * Applies the crop to all pages and triggers a download.
+         */
+        async function cropAndDownloadPdf() {
+            if (!fileBytes || !cropRect) {
+                alert('Please upload a PDF and select a crop area first.');
+                return;
+            }
+
+            showLoader(true);
+
+            try {
+                // Load the original PDF into pdf-lib
+                const existingPdfDoc = await PDFLib.PDFDocument.load(fileBytes);
+                const pages = existingPdfDoc.getPages();
+                
+                // Get the original dimensions of the first page to calculate crop ratios
+                const firstPageOriginal = pages[0];
+                const { width: originalWidth, height: originalHeight } = firstPageOriginal.getSize();
+                
+                // Canvas dimensions
+                const canvasWidth = pdfCanvas.width;
+                const canvasHeight = pdfCanvas.height;
+
+                // Calculate the crop coordinates in PDF point units
+                // The key is converting from canvas pixel coordinates to PDF coordinates
+                const pdfCropX = (cropRect.x / canvasWidth) * originalWidth;
+                const pdfCropWidth = (cropRect.width / canvasWidth) * originalWidth;
+                const pdfCropHeight = (cropRect.height / canvasHeight) * originalHeight;
+                // PDF Y-coordinate is from the bottom, canvas is from the top
+                const pdfCropY = originalHeight - ((cropRect.y + cropRect.height) / canvasHeight) * originalHeight;
+
+                // Apply the same crop box to all pages
+                pages.forEach(page => {
+                    page.setCropBox(pdfCropX, pdfCropY, pdfCropWidth, pdfCropHeight);
+                });
+
+                // Save the modified PDF
+                const pdfBytes = await existingPdfDoc.save();
+
+                // Trigger download
+                download(pdfBytes, "cropped_document.pdf", "application/pdf");
+
+            } catch (error) {
+                console.error('Error during PDF cropping:', error);
+                alert('An error occurred while cropping the PDF.');
+            } finally {
+                showLoader(false);
+            }
+        }
+        
+        /**
+         * Helper function to trigger a file download in the browser.
+         * @param {Uint8Array} data - The file data as a byte array.
+         * @param {string} filename - The desired name for the downloaded file.
+         * @param {string} type - The MIME type of the file.
+         */
+        function download(data, filename, type) {
+            const blob = new Blob([data], { type: type });
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.style.display = "none";
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            window.URL.revokeObjectURL(url);
+            a.remove();
+        }
+
+    </script>
+
+</body>
+</html>
